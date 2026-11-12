@@ -1,5 +1,7 @@
 .tmp/
 workdir/
+workdir_apk/
+workdir_root/
 tools/
 .pi/secrets/
 .pi/sessions/

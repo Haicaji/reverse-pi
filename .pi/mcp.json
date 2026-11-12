@@ -10,6 +10,11 @@
     "IDA": {
       "url": "http://127.0.0.1:8737/mcp",
       "description": "Official Hex-Rays IDA MCP server (ida-mcp): headless IDA Pro reverse engineering via idalib (decompile, disasm, xrefs, strings, types)."
+    },
+    "BurpSuite": {
+      "transport": "sse",
+      "url": "http://127.0.0.1:9876/",
+      "description": "Burp Suite MCP server"
     }
   }
 }

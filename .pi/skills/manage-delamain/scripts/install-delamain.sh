@@ -9,7 +9,8 @@ usage() {
     cat >&2 <<EOF
 Usage: $(basename "$0") [OPTIONS] [APK_DIR]
 
-Install or update the delamain container and wire it into .pi/mcp.json.
+Install or update this workdir's delamain container (state in <workdir>/.delamain)
+and write the matching MCP config to .pi/mcp.d/<slug>.json.
 
 Arguments:
   APK_DIR                 Host directory mounted at /apks (default: ${DEFAULT_APK_DIR})
@@ -67,6 +68,7 @@ done
 
 if [[ -n "${APK_DIR_ARG}" ]]; then
     APK_DIR="${APK_DIR_ARG}"
+    APK_DIR_MODE="explicit"
 fi
 
 if [[ -n "${IMAGE_MIGRATED_FROM}" ]]; then
@@ -102,7 +104,7 @@ mkdir -p "${APK_DIR}"
 APK_DIR="$(readlink -f "${APK_DIR}")"
 
 mkdir -p "${STATE_DIR}" "${STATE_DIR}/output" "${STATE_DIR}/indices" \
-    "${STATE_DIR}/config" "${STATE_DIR}/backups" "${STATE_DIR}/logs"
+    "${STATE_DIR}/config" "${STATE_DIR}/logs"
 chmod 700 "${STATE_DIR}"
 
 if ((ROTATE_TOKEN)) || [[ -z "${TOKEN}" ]]; then
@@ -114,61 +116,15 @@ write_auth_file
 
 install -m 0644 "${script_dir}/delamain-compose.yml" "${COMPOSE_FILE}"
 
-# Add or update the Delamain entry in .pi/mcp.json without touching other
-# servers. A timestamped backup is kept so an interrupted run never loses the
-# previous configuration.
-MCP_CONFIG="${REPO_ROOT}/.pi/mcp.json"
-timestamp="$(date +%Y%m%d-%H%M%S)"
-if [[ -f "${MCP_CONFIG}" ]]; then
-    cp -p "${MCP_CONFIG}" "${BACKUP_DIR}/mcp.json.${timestamp}"
+# Per-workdir MCP config: a copy of .pi/mcp.json with this container's URL and
+# token command. The ./pi launcher picks it for the matching workdir, so several
+# workdirs can keep their own delamain entries in the shared repository config.
+if ! write_mcp_config; then
+    echo "DELAMAIN_MCP_CONFIG_INVALID: ${MCP_CONFIG_BASE} is not valid JSON or its mcpServers is not an object." >&2
+    echo "The generated config was left untouched; fix the base file, then rerun this installer." >&2
+    exit 1
 fi
-
-# Resolve the token without embedding an absolute checkout path: walk up from
-# the current directory until the repository's .pi/secrets file is found, so
-# the same config works from the repo root and from Pi's workdir/ cwd.
-if [[ "${AUTH_FILE}" == "${REPO_ROOT}/.pi/secrets/delamain.auth" ]]; then
-    auth_command='!d=$PWD; while [ ! -f "$d/.pi/secrets/delamain.auth" ] && [ "$d" != "/" ]; do d=$(dirname "$d"); done; cat "$d/.pi/secrets/delamain.auth"'
-else
-    auth_command="!cat '${AUTH_FILE}'"
-fi
-
-mcp_tmp="$(mktemp "${REPO_ROOT}/.pi/.mcp.json.XXXXXX")"
-trap 'rm -f "${mcp_tmp}"' EXIT
-if [[ -s "${MCP_CONFIG}" ]]; then
-    if ! jq -e '(.mcpServers // {}) | type == "object"' "${MCP_CONFIG}" >/dev/null 2>&1; then
-        echo "DELAMAIN_MCP_CONFIG_INVALID: ${MCP_CONFIG} is not valid JSON or its mcpServers is not an object." >&2
-        echo "The original file was left untouched; fix or move it, then rerun this installer." >&2
-        exit 1
-    fi
-    jq \
-        --arg url "${MCP_URL}" \
-        --arg auth "${auth_command}" \
-        --arg description "Headless JADX Android reverse-engineering MCP (delamain): load APK/DEX, decompile, search, xrefs, resources, Frida hooks." \
-        '.mcpServers = ((.mcpServers // {}) + {
-            Delamain: {
-                url: $url,
-                headers: { Authorization: $auth },
-                description: $description
-            }
-        })' "${MCP_CONFIG}" >"${mcp_tmp}"
-else
-    jq -n \
-        --arg url "${MCP_URL}" \
-        --arg auth "${auth_command}" \
-        --arg description "Headless JADX Android reverse-engineering MCP (delamain): load APK/DEX, decompile, search, xrefs, resources, Frida hooks." \
-        '{
-            mcpServers: {
-                Delamain: {
-                    url: $url,
-                    headers: { Authorization: $auth },
-                    description: $description
-                }
-            }
-        }' >"${mcp_tmp}"
-fi
-jq empty "${mcp_tmp}"
-mv "${mcp_tmp}" "${MCP_CONFIG}"
-chmod 644 "${MCP_CONFIG}"
+log "wrote ${MCP_CONFIG_GENERATED}"
 
 if ((NO_PULL == 0)); then
     log "pulling ${IMAGE}"
@@ -205,12 +161,13 @@ delamain is ready.
   State        : ${STATE_DIR}
   Auth file    : ${AUTH_FILE}
   Container    : ${CONTAINER_NAME}
+  MCP config   : ${MCP_CONFIG_GENERATED}
   Image        : ${IMAGE}
   Image ID     : $(local_image_id "${IMAGE}")
   Health       : $(printf '%s' "${health_json}" | jq -c . 2>/dev/null || printf '%s' "${health_json}")
 
 Next steps:
-  1. Restart Pi, or run /reload, so it reads the updated .pi/mcp.json.
+  1. Restart Pi, or run /reload, so it reads ${MCP_CONFIG_GENERATED}.
   2. Verify the connection with: pi mcp list
   3. Put APK/DEX files in ${APK_DIR}, then call load_file_tool(path="...")
      through the Delamain MCP server.

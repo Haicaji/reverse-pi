@@ -9,16 +9,18 @@ metadata:
 
 # delamain（JADX MCP）
 
-delamain 是单 Docker 容器部署的 headless JADX MCP 服务器。MCP 端点：`http://127.0.0.1:8651/mcp`。
+delamain 是单 Docker 容器部署的 headless JADX MCP 服务器。**每个 Pi workdir 使用自己的容器、端口和状态目录**，因此切换 `./pi -w` 不需要重建容器。
 
-持久化状态位于 `tools/delamain/`。APK/DEX 从仓库的 `workdir/apks/` 挂载到容器内 `/apks`。
+持久化状态位于当前 workdir 的 `.delamain/`（`.env`、token、`indices/`、`output/`、`config/`、`logs/`）。APK/DEX 从同一 workdir 的 `apks/` 挂载到容器内 `/apks`。
 
 ## 规则
 
+- 未安装 delamain 的 workdir 不会在会话里注册 `Delamain` MCP 服务器；需要时先执行 `install-delamain.sh`，再 `/reload`。
 - 使用本 Skill 自带的脚本，不要手动拼装 `docker run` 或 `docker compose` 命令。
-- 查看容器日志直接执行 `docker logs reverse-pi-delamain --tail 200`（需要跟随输出时加 `-f`），不需要额外的脚本封装。
+- 目标 APK/DEX 必须在容器 `/apks` 的挂载目录内（即当前 workdir 的 `apks/`）。如果 `check-delamain.sh` 报 `DELAMAIN_APK_DIR_STALE`，在当前 workdir 运行 `scripts/start-delamain.sh` 重建容器后直接加载原文件；**不要把 APK 复制到旧挂载目录**。
+- 查看容器日志：`docker logs reverse-pi-delamain-<workdir slug> --tail 200`（需要跟随输出时加 `-f`），slug 由 `check-delamain.sh` 输出的 `container=` 给出，不需要额外的脚本封装。
 - 镜像跟随上游 `ghcr.io/xjoker/delamain:latest`。升级前先运行 `scripts/check-update-delamain.sh` 检查更新；需要临时固定版本时用 `DELAMAIN_IMAGE` 覆盖，不要修改脚本内置默认值，也不要用其他来源的镜像。
-- 不要启动、停止或删除用户自己拥有的容器。本 Skill 只管理名为 `reverse-pi-delamain` 的容器。
+- 不要启动、停止或删除用户自己拥有的容器。本 Skill 只管理名为 `reverse-pi-delamain-<slug>` 的容器。
 - 不要打印、回显或粘贴 MCP bearer token。
 - 除非用户明确要求调试或修改本 Skill，否则不要改动自带脚本。
 
@@ -36,15 +38,17 @@ delamain 是单 Docker 容器部署的 headless JADX MCP 服务器。MCP 端点�
 
 执行 `scripts/install-delamain.sh [APK_DIR]`
 
-`APK_DIR` 默认为 `workdir/apks/`。脚本会：
+`APK_DIR` 默认为当前 workdir 下的 `apks/`；显式传入 `APK_DIR` 或 `--apk-dir` 后该路径会在 `.delamain/.env` 中固定。脚本会：
 
 - 检查 Docker/Compose；守护进程不可访问时直接拒绝执行；
-- 创建 `tools/delamain/` 和 APK 目录；
+- 创建 `<workdir>/.delamain/` 和 APK 目录；
 - 生成或复用 MCP bearer token；
-- 以 `0600` 权限写入 `tools/delamain/.env` 和 `.pi/secrets/delamain.auth`；
-- 在 `.pi/mcp.json` 中**添加或更新** `Delamain` 条目，保留其它已有 MCP 条目；修改前备份到 `tools/delamain/backups/`；
+- 以 `0600` 权限写入 `<workdir>/.delamain/.env` 与 `<workdir>/.delamain/delamain.auth`；
+- 生成该 workdir 专用的 MCP 配置 `.pi/mcp.d/<slug>.json`（基于仓库 `.pi/mcp.json`，只替换 `Delamain` 条目，`./pi` 启动器会自动选用并维护）；仓库 `.pi/mcp.json` 只作为共享模板，不要手工写入 delamain 条目；
 - 拉取 `latest` 镜像并启动容器，镜像有更新时重建容器；
 - 等待 `/health`，确认未认证的 `/mcp` 返回 `401`，并验证认证后的 `tools/list`。
+
+端口从 `8651` 起自动选择空闲端口（已被其它 workdir 的 delamain 容器或本机进程占用则跳过），并持久化到 `<workdir>/.delamain/.env`；可用 `DELAMAIN_PORT` 覆盖。
 
 可用选项：`--apk-dir DIR`、`--rotate-token`、`--no-pull`、`--force`。
 
@@ -71,9 +75,9 @@ scripts/check-update-delamain.sh [--quiet]
 
 ## 调用分析
 
-1. 将目标 APK/DEX 放入 `workdir/apks/`。
+1. 将目标 APK/DEX 放入当前 workdir 的 `apks/`（例如 `workdir/apks/`、`workdir_popo/apks/`）。每个 workdir 有独立容器，直接在该 workdir 的 Pi 会话里运行 `start-delamain.sh` 即可，不要跨目录复制大文件。
 2. 通过 Delamain MCP 调用 `list_available_files_tool` 查看可用文件，也可以直接调用 `load_file_tool`。
-3. 调用 `load_file_tool(path="app.apk")` 加载目标。路径相对于容器内 `/apks`，因此只需填写文件名或 `workdir/apks/` 下的子目录。
+3. 调用 `load_file_tool(path="app.apk")` 加载目标。路径相对于容器内 `/apks`，因此只需填写文件名或当前 workdir 的 `apks/` 下的子目录。
 4. 轮询 `get_decompile_status()` 直到就绪。大 APK 在进行重度搜索前还应检查 `get_warmup_status()`。
 5. 按需使用 `search_classes_by_keyword`、`get_class_source`、`get_xrefs`、资源工具以及 Frida/安全分析工具。
 6. 通过 MCP 调用 `get_jadx_guide(verbose=True)`，获取当前版本权威的工作流和工具列表。delamain 的工具名和参数可能随版本变化。

@@ -1,9 +1,9 @@
-name: reverse-pi-delamain
+name: ${DELAMAIN_COMPOSE_PROJECT:?DELAMAIN_COMPOSE_PROJECT is required}
 
 services:
   delamain:
     image: ${DELAMAIN_IMAGE:?DELAMAIN_IMAGE is required}
-    container_name: reverse-pi-delamain
+    container_name: ${DELAMAIN_CONTAINER_NAME:?DELAMAIN_CONTAINER_NAME is required}
     ports:
       - "127.0.0.1:${DELAMAIN_PORT:-8651}:8651"
     volumes:

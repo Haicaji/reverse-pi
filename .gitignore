@@ -1,7 +1,7 @@
 .tmp/
-workdir/
-workdir_apk/
-workdir_root/
+workdir*/
 tools/
 .pi/secrets/
 .pi/sessions/
+.pi/mcp.d/
+archive/

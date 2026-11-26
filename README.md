@@ -6,12 +6,19 @@
 
 1. 在 Linux 上安装 Pi（仅支持 Linux）。
 2. 为 `./pi` 脚本添加可执行权限：`chmod +x ./pi`。
-3. 运行 `./pi`。
+3. 运行 `./pi`（默认使用 `workdir/`），或指定其他目录 `./pi -w workdir_popo`
 
-`./pi` 启动器会从 `workdir/` 运行 Pi，使任务文件集中在该目录，同时仍然应用 `.pi/` 下的仓库配置：会话保存在 `.pi/sessions/`，Skill 从 `.pi/skills` 加载，MCP 服务器从 `.pi/mcp.json` 加载。
+## 运行逻辑
+
+- `--workdir`/`-w` 在 `--` 之前的任意位置都会被启动器识别，其余参数原样传给 Pi。
+- 每个 workdir 使用独立会话目录 `.pi/sessions/--<绝对路径转义>--/`（命名规则与 Pi 按 cwd 的默认会话目录一致），互不干扰。
+- 启动器会导出 `PI_WORKDIR`，Skill 脚本据此把默认数据目录定位到当前 workdir（例如 delamain 的 `apks/`）。
+- delamain 为每个 workdir 使用独立容器（`reverse-pi-delamain-<slug>`）、独立端口（`8651` 起自动分配）和独立状态目录 `<workdir>/.delamain/`；切换 `-w` 无需重建容器。
+- 启动器每次启动都会按当前状态重写 `.pi/mcp.d/<slug>.json`（基于 `.pi/mcp.json`：已安装 delamain 则指向该 workdir 的端口，未安装则移除 `Delamain` 条目，避免注册连不上的服务器），并把它作为该会话的 MCP 配置。
 
 ## 集成工具 & MCP
 
 - https://github.com/ibotpeaches/apktool
 - https://github.com/xjoker/delamain
 - https://github.com/HexRaysSA/ida-mcp
+- android-sdk

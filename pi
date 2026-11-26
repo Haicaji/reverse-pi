@@ -2,10 +2,130 @@
 set -euo pipefail
 
 repo_root="$(cd -- "$(dirname -- "$(readlink -f -- "$0")")" && pwd -P)"
+workdir="$repo_root/workdir"
 
-cd "$repo_root/workdir"
+usage() {
+    echo "用法：$(basename -- "$0") [--workdir <目录>] [pi 参数...]" >&2
+}
+
+pi_args=()
+while (($# > 0)); do
+    case "$1" in
+        --workdir|-w)
+            if (($# < 2)); then
+                echo "错误：$1 需要一个目录参数" >&2
+                usage
+                exit 2
+            fi
+            workdir="$2"
+            shift 2
+            ;;
+        --workdir=*)
+            workdir="${1#*=}"
+            shift
+            ;;
+        --)
+            pi_args+=("$@")
+            break
+            ;;
+        *)
+            pi_args+=("$1")
+            shift
+            ;;
+    esac
+done
+
+if [[ -z "$workdir" ]]; then
+    echo "错误：workdir 不能为空" >&2
+    usage
+    exit 2
+fi
+
+if [[ "$workdir" != /* ]]; then
+    workdir="$repo_root/$workdir"
+fi
+workdir="$(realpath -m -- "$workdir")"
+
+if [[ ! -d "$workdir" ]]; then
+    echo "错误：workdir 不存在或不是目录：$workdir" >&2
+    exit 1
+fi
+
+# 按 pi 默认的 cwd 会话目录规则命名，保持每个 workdir 的会话互相隔离
+session_slug="--${workdir#/}--"
+session_slug="${session_slug//[\/\\:]/-}"
+session_dir="$repo_root/.pi/sessions/$session_slug"
+
+# delamain 的每个 workdir 独立容器：slug 必须与 manage-delamain 的 config.sh 一致。
+workdir_basename="$(basename -- "$workdir" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9_.-]/-/g; s/^[^a-z0-9]*//')"
+workdir_hash="$(printf '%s' "$workdir" | sha256sum | cut -c1-6)"
+if [[ -n "$workdir_basename" ]]; then
+    workdir_slug="${workdir_basename}-${workdir_hash}"
+else
+    workdir_slug="wd-${workdir_hash}"
+fi
+
+mcp_base="$repo_root/.pi/mcp.json"
+mcp_config="$repo_root/.pi/mcp.d/$workdir_slug.json"
+delamain_env="$workdir/.delamain/.env"
+
+if [[ ! -f "$mcp_base" ]]; then
+    mcp_config="$mcp_base"
+else
+    mkdir -p "$repo_root/.pi/mcp.d"
+    delamain_port=""
+    if [[ -f "$delamain_env" ]]; then
+        delamain_port="$(sed -n 's/^DELAMAIN_PORT="\{0,1\}\([0-9][0-9]*\)"\{0,1\}$/\1/p' "$delamain_env")"
+        delamain_port="${delamain_port%%$'\n'*}"
+    fi
+    mcp_tmp="$(mktemp "$repo_root/.pi/mcp.d/.${workdir_slug}.XXXXXX")"
+    if command -v jq >/dev/null 2>&1; then
+        if [[ -n "$delamain_port" ]]; then
+            jq --arg url "http://127.0.0.1:${delamain_port}/mcp" \
+                '.mcpServers = ((.mcpServers // {}) | if has("Delamain") then .Delamain.url = $url else . end)' \
+                "$mcp_base" >"$mcp_tmp" 2>/dev/null
+        else
+            # 该 workdir 未安装 delamain：不给会话注册连不上的服务器
+            jq '.mcpServers = ((.mcpServers // {}) | del(.Delamain))' "$mcp_base" >"$mcp_tmp" 2>/dev/null
+        fi
+        if jq empty "$mcp_tmp" 2>/dev/null; then
+            mv "$mcp_tmp" "$mcp_config"
+        else
+            rm -f "$mcp_tmp"
+            [[ -f "$mcp_config" ]] || mcp_config="$mcp_base"
+        fi
+    else
+        rm -f "$mcp_tmp"
+        if [[ -n "$delamain_port" ]]; then
+            echo "警告：缺少 jq，无法刷新 $mcp_config；请在该 workdir 运行 manage-delamain 的 start-delamain.sh" >&2
+            [[ -f "$mcp_config" ]] || mcp_config="$mcp_base"
+        else
+            cp "$mcp_base" "$mcp_config"
+        fi
+    fi
+fi
+
+if [[ -f "$delamain_env" && -f "$mcp_config" ]]; then
+    delamain_port="$(sed -n 's/^DELAMAIN_PORT="\{0,1\}\([0-9][0-9]*\)"\{0,1\}$/\1/p' "$delamain_env")"
+    delamain_port="${delamain_port%%$'\n'*}"
+    config_port=""
+    if command -v jq >/dev/null 2>&1; then
+        config_port="$(jq -r '.mcpServers.Delamain.url // empty' "$mcp_config" 2>/dev/null \
+            | sed -n 's#.*127\.0\.0\.1:\([0-9][0-9]*\)/mcp.*#\1#p')"
+    else
+        config_port="$(sed -n 's#.*127\.0\.0\.1:\([0-9][0-9]*\)/mcp.*#\1#p' "$mcp_config")"
+    fi
+    config_port="${config_port%%$'\n'*}"
+    if [[ -n "$delamain_port" && -n "$config_port" && "$delamain_port" != "$config_port" ]]; then
+        echo "警告：$mcp_config 的 Delamain 端口（$config_port）与 $delamain_env（$delamain_port）不一致，请在该 workdir 重新运行 manage-delamain 的 start-delamain.sh" >&2
+    fi
+fi
+
+export PI_WORKDIR="$workdir"
+
+cd "$workdir"
 exec pi \
-    --session-dir "$repo_root/.pi/sessions" \
+    --session-dir "$session_dir" \
     --skill "$repo_root/.pi/skills" \
-    --mcp-config "$repo_root/.pi/mcp.json" \
-    "$@"
+    --mcp-config "$mcp_config" \
+    "${pi_args[@]+"${pi_args[@]}"}"

@@ -50,10 +50,24 @@ failures=0
 
 state="$(container_state)"
 health_state="$(container_health)"
-printf 'container=%s health=%s\n' "${state}" "${health_state}" | tee -a "${CHECK_LOG}"
+printf 'container=%s state=%s health=%s port=%s\n' "${CONTAINER_NAME}" "${state}" "${health_state}" "${PORT}" | tee -a "${CHECK_LOG}"
 if [[ "${state}" != "running" ]]; then
     printf 'DELAMAIN_CONTAINER_NOT_RUNNING: %s\n' "${state}" | tee -a "${CHECK_LOG}" >&2
     failures=$((failures + 1))
+fi
+
+# The /apks bind mount is fixed when the container is created, so a session in a
+# different workdir would silently look at another directory than the one it
+# resolves. Surface it instead of letting callers copy files around.
+mounted_apk_dir="$(container_apk_source)"
+resolved_apk_dir="$(readlink -f "${APK_DIR}" 2>/dev/null || printf '%s' "${APK_DIR}")"
+printf 'apk_dir=%s\n' "${mounted_apk_dir:-<none>}" | tee -a "${CHECK_LOG}"
+if [[ -n "${mounted_apk_dir}" && "${mounted_apk_dir}" != "${resolved_apk_dir}" ]]; then
+    {
+        printf 'DELAMAIN_APK_DIR_STALE: container mounts %s, current workdir resolves to %s\n' \
+            "${mounted_apk_dir}" "${resolved_apk_dir}"
+        printf 'Run scripts/start-delamain.sh to recreate the container with the current directory. Do not copy APK files into the old mount.\n'
+    } | tee -a "${CHECK_LOG}" >&2
 fi
 
 health_json="$(health_payload)"

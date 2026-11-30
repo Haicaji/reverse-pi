@@ -44,7 +44,7 @@ delamain 是单 Docker 容器部署的 headless JADX MCP 服务器。**每个 Pi
 - 创建 `<workdir>/.delamain/` 和 APK 目录；
 - 生成或复用 MCP bearer token；
 - 以 `0600` 权限写入 `<workdir>/.delamain/.env` 与 `<workdir>/.delamain/delamain.auth`；
-- 生成该 workdir 专用的 MCP 配置 `.pi/mcp.d/<slug>.json`（基于仓库 `.pi/mcp.json`，只替换 `Delamain` 条目，`./pi` 启动器会自动选用并维护）；仓库 `.pi/mcp.json` 只作为共享模板，不要手工写入 delamain 条目；
+- 生成该 workdir 专用的 MCP 配置 `.pi/mcp.d/<slug>.json`（基于仓库 `.pi/mcp.json`，由脚本写入 `Delamain` 条目；之后每次 `./pi` 启动都会按 `<workdir>/.delamain/.env` 的端口与 `delamain.auth` 重新注入该条目）；仓库 `.pi/mcp.json` 只作为共享模板（仅含 IDA/BurpSuite 等共享服务器），不要手工写入 delamain 条目；
 - 拉取 `latest` 镜像并启动容器，镜像有更新时重建容器；
 - 等待 `/health`，确认未认证的 `/mcp` 返回 `401`，并验证认证后的 `tools/list`。
 

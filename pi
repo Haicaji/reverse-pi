@@ -68,6 +68,9 @@ fi
 mcp_base="$repo_root/.pi/mcp.json"
 mcp_config="$repo_root/.pi/mcp.d/$workdir_slug.json"
 delamain_env="$workdir/.delamain/.env"
+delamain_auth="$workdir/.delamain/delamain.auth"
+# 与 manage-delamain 的 config.sh 保持一致，避免两处描述漂移
+delamain_description="Headless JADX Android reverse-engineering MCP (delamain): load APK/DEX, decompile, search, xrefs, resources, Frida hooks."
 
 if [[ ! -f "$mcp_base" ]]; then
     mcp_config="$mcp_base"
@@ -80,11 +83,20 @@ else
     fi
     mcp_tmp="$(mktemp "$repo_root/.pi/mcp.d/.${workdir_slug}.XXXXXX")"
     if command -v jq >/dev/null 2>&1; then
-        if [[ -n "$delamain_port" ]]; then
+        if [[ -n "$delamain_port" && -f "$delamain_auth" ]]; then
+            # 模板只承载共享服务器；Delamain 条目按本 workdir 的端口与 token 整体注入，
+            # 因此模板里没有该条目也能正确注册（不再依赖模板预先存在 Delamain）。
             jq --arg url "http://127.0.0.1:${delamain_port}/mcp" \
-                '.mcpServers = ((.mcpServers // {}) | if has("Delamain") then .Delamain.url = $url else . end)' \
+                --arg auth "!cat '${delamain_auth}'" \
+                --arg description "$delamain_description" \
+                '.mcpServers = ((.mcpServers // {}) + {
+                    Delamain: {url: $url, headers: {Authorization: $auth}, description: $description}
+                })' \
                 "$mcp_base" >"$mcp_tmp" 2>/dev/null
         else
+            if [[ -n "$delamain_port" ]]; then
+                echo "警告：缺少 $delamain_auth，无法注册 Delamain；请在该 workdir 运行 manage-delamain 的 install-delamain.sh" >&2
+            fi
             # 该 workdir 未安装 delamain：不给会话注册连不上的服务器
             jq '.mcpServers = ((.mcpServers // {}) | del(.Delamain))' "$mcp_base" >"$mcp_tmp" 2>/dev/null
         fi
